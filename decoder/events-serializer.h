@@ -6,7 +6,7 @@
 #include <utility>
 #include <stddef.h>
 
-#include "fd-input-mapper.h"
+#include "common/fd-input-mapper.h"
 
 class EventsReceiver {
 public:
@@ -22,6 +22,7 @@ public:
   virtual void FreeSized(uint64_t tok) = 0;
   virtual void Barrier() = 0;
   virtual bool HasAllocated(uint64_t tok) = 0;
+  virtual void Misc(const char* start, size_t size) = 0;
 };
 
 void SerializeMallocEvents(Mapper* mapper, EventsReceiver* receiver);

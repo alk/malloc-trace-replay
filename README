@@ -1,60 +1,134 @@
-This is replay part for malloc-tracing facility. Matching trace
-capturing part is in gperftools branch at
-https://github.com/alk/gperftools/tree/wip-malloc-tracing.
+This is the replay part of malloc tracing facility. The tracer itself
+is part of gperftools (see src/tracing/README.md there):
+https://github.com/gperftools/gperftools.
 
 This tracing facility is relatively carefully crafted to offer:
 
 a) low overhead of tracing, so that program's runtime behavior is
 mostly preserved and captured
 
-b) no artifical serialization of malloc events. We order thing as
+b) no artificial serialization of malloc events. We order things as
 needed at postprocessing time.
 
 c) relatively low disk bandwidth needed for saving real traces at full
 serving speed. We expect under 100 MiB/sec for even quite large (tens
 of cores) processes.
 
+You can read original design doc at
+https://docs.google.com/document/d/1S8T9apA2juEC5sV2UVXUan4e4_029fTmoAEoX7MEB9s/edit?usp=sharing
 
-Brief description of how to use it
-==================================
 
-First check out wip-malloc-tracing branch. Make sure you have lz4
-library and cli installed. Then run:
+Capturing traces
+================
 
-$ ./autogen && ./configure --prefix=<your install path of choice> --enable-trace-compression
+Configure gperftools with --enable-tracing (and optionally with
+--enable-trace-compression, which needs lz4 library, e.g. liblz4-dev).
+Then every tcmalloc variant has the tracer built in. Tracing is
+activated at run time by pointing TCMALLOC_TRACE_OUTPUT environment
+variable at the file (or fifo) to write the trace to:
 
-(optionally add --enable-minimal or --disable-static at your taste)
+$ LD_PRELOAD=$PREFIX/lib/libtcmalloc_minimal.so TCMALLOC_TRACE_OUTPUT=raw-trace.lz4 ./your-program
 
-$ make -j<whatever> install
+Things to keep in mind:
 
-This will install libtcmalloc_minimal_tracing.so in addition to usual gperftools libraries.
+* With --enable-trace-compression, the trace is lz4 (frame format)
+  compressed. Set TCMALLOC_TRACE_UNCOMPRESSED=1 to get raw trace
+  instead.
 
-Then get trace like this:
+* Like with heap and cpu profiles, exec-ed children inherit
+  TCMALLOC_TRACE_OUTPUT, and write their traces to separate files with
+  their pids appended (e.g. raw-trace.lz4_12345).
 
-$ LD_PRELOAD=$PREFIX/lib/libtcmalloc_minimal_tracing.so TCMALLOC_TRACE_OUTPUT=raw-trace-file.lz4 ./your-program
+* The trace is complete only if the program exits normally
+  (i.e. via exit or return from main). If it exits via _exit, or gets
+  killed, the most recent part of the trace is lost.
 
-Raw trace file needs to be postprocessed with program in
-malloc-trace-replay. Like this:
 
-$ ./postprocess raw-trace-file.lz4 /dev/stdout | ./bump-pipes.rb lz4 >processed-trace.lz4
+Building
+========
 
-It is good idea to link postprocess with tcmalloc for some speed gain.
+$ ./autogen.sh && ./configure && make
 
-./bump-pipes increases Linux pipe buffer size. Given that lz4 cli tool
-reads data in small chunks it really helps parallelize processing. More
-so for replay part where throughput from compressor matters.
+It needs C++17 compiler. Replay part is Linux and x86-64 only for now
+(see below). "make check" runs our programs on a small "golden" trace
+(see tests/golden/).
+
+It is good idea to link postprocess (and replay, if you're not going to
+LD_PRELOAD some other malloc) with tcmalloc for some speed gain, e.g.:
+
+$ make LIBS=-ltcmalloc_minimal
+
+
+Postprocessing
+==============
+
+Raw trace needs to be postprocessed into "instructions" for replay.
+Postprocess program takes raw (uncompressed) trace file and output
+file, either of which can be pipe:
+
+$ lz4 -dc raw-trace.lz4 | ./postprocess /dev/stdin /dev/stdout | ./scripts/bump-pipes.rb lz4 >processed-trace.lz4
+
+It prints some stats to stderr. events_tally program prints some
+stats about raw trace too (it reads raw trace from stdin):
+
+$ lz4 -dc raw-trace.lz4 | ./events_tally
+
+./scripts/bump-pipes.rb increases Linux pipe buffer size. Given that
+lz4 cli tool reads data in small chunks it really helps parallelize
+processing. More so for replay part where throughput from compressor
+matters.
+
+
+Replay
+======
 
 I usually run replay like this:
 
-$ dd if=processed-trace.lz4 bs=1M iflag=direct | ./bump-pipes.rb lz4 -d | LD_PRELOAD=$PREFIX/lib/libtcmalloc_minimal.so ./replay
+$ dd if=processed-trace.lz4 bs=1M iflag=direct | ./scripts/bump-pipes.rb lz4 -d | LD_PRELOAD=$PREFIX/lib/libtcmalloc_minimal.so ./replay
 
-bump-pipes and DIRECT_IO help having steady consistent replay
-bandwidth particularly when processed traces are much larger that
+bump-pipes and direct IO help having steady consistent replay
+bandwidth particularly when processed traces are much larger than
 system's ram. My system even needs raised system-level maximum pipe
 size (/proc/sys/fs/pipe-max-size) to keep replay running at 100% cpu.
 
-Note that as part of wip-malloc-tracing branch, tcmalloc also adds
-couple new API calls to switch thread caches without switching
-threads. And replay is using this API to better simulate thread caches
-performance. NO_THREAD_CACHE_SWITCH environment variable can be used
-to disable thread cache switching.
+Replay reads instructions from given file or stdin. Options (see
+./replay --help):
+
+--touch=none|pages|full controls how replay touches newly allocated
+  memory (simulating program using it). Default is pages, i.e. writing
+  one byte per page, which faults in the same memory as full memset,
+  but is much cheaper for large allocations. Note, replay used to
+  always do full memsets, so use --touch=full to compare with older
+  numbers.
+
+--no-thread-switch disables per-thread malloc state switching (see
+  below).
+
+--wait-at-exit makes replay wait for enter key before exiting
+  (e.g. to inspect its memory).
+
+Replay runs all traced threads' events on a single thread. But to
+better simulate per-thread malloc state (e.g. thread caches), it
+switches thread pointer (fsbase on x86-64) to the TLS of a "donor"
+thread for each traced thread, and lets donor threads actually exit
+when traced threads die. This works with any malloc implementation.
+Note, things that use rseq (e.g. rseq-based per-cpu caches) see
+donor's stale rseq area. Consider running replay with
+GLIBC_TUNABLES=glibc.pthread.rseq=0. See replayer/thread-contexts.h
+for details and caveats.
+
+
+Source layout
+=============
+
+tracing/      trace format encoding (verbatim copies of gperftools'
+              src/tracing headers; base/ has the few macros they need)
+common/       bits shared by programs below (input mapping and
+              reading, replay instructions format)
+decoder/      trace decoder and postprocess program, which turns raw
+              trace into replay instructions
+replayer/     replay program
+tools/        events_tally (raw trace statistics)
+scripts/      helper scripts (bump-pipes.rb, decode-events.rb)
+tests/        golden trace test (see tests/golden/regenerate.sh)
+experimental/ exploratory bits (Java and Go replays)

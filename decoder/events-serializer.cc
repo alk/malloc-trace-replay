@@ -1,5 +1,5 @@
 // -*- Mode: C++; c-basic-offset: 2; indent-tabs-mode: nil -*-
-#include "events-serializer.h"
+#include "decoder/events-serializer.h"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -21,8 +21,9 @@
 #include <unordered_set>
 #include <vector>
 
-#include "altvarint_codec.h"
-#include "malloc_trace_encoder.h"
+#include "tracing/altvarint_codec.h"
+#include "tracing/malloc_trace_encoder.h"
+#include "common/mem-stream.h"
 
 using tcmalloc::AltVarintCodec;
 using tcmalloc::MallocTraceEncoder;
@@ -53,6 +54,10 @@ namespace events {
     uint64_t cpu;
     uint64_t token_base;
   };
+  struct Misc {
+    const char* start;
+    const char* end;
+  };
 } // namespace events
 
 EventsReceiver::~EventsReceiver() {}
@@ -62,178 +67,6 @@ static void panic(const char *reason) {
   abort();
 }
 
-class MemStream {
-public:
-  explicit MemStream(Mapper* mapper);
-  virtual ~MemStream() {}
-
-  inline uint64_t must_read_varint();
-  inline const char* advance_by(uint64_t amount);
-
-  bool has_more() {
-    if (ptr_ < end_) {
-      return true;
-    }
-    realize_more(0);
-    return ptr_ < end_;
-  }
-
-  bool try_advance_by(uint64_t amount, const char** place) {
-    permissive_advance_ = true;
-    const char* old_ptr = advance_by(amount);
-    permissive_advance_ = false;
-    if (ptr_ > end_) {
-      ptr_ = end_;
-      return false;
-    }
-    *place = old_ptr;
-    return true;
-  }
-
-  inline bool try_read_varint(uint64_t* place);
-
-  const char* get_ptr() {
-    return ptr_;
-  }
-
-  void unrealize_up_to(const char* ptr);
-
-private:
-  const uint64_t kRealizeSize = 1 << 20;
-
-  bool has_at_least_varint() {
-    return ptr_ + AltVarintCodec::kMaxSize <= end_;
-  }
-
-  bool realize_more(uint64_t min_amount);
-  uint64_t read_varint_slow();
-  const char* advance_by_slow(uint64_t amount);
-
-  const char *ptr_;
-  const char *end_;
-  const char *realized_start_;
-  const char *const begin_;
-  Mapper* const mapper_;
-  bool permissive_advance_{};
-};
-
-MemStream::MemStream(Mapper* mapper) : begin_(mapper->GetBegin()), mapper_(mapper) {
-  realized_start_ = end_ = ptr_ = begin_;
-}
-
-bool MemStream::realize_more(uint64_t min_amount) {
-  size_t realize_amount = ptr_ - realized_start_ + std::max(min_amount, kRealizeSize);
-  size_t got_amount = mapper_->Realize(realized_start_, realize_amount);
-
-  end_ = realized_start_ + got_amount;
-  return (uint64_t(end_ - ptr_) >= min_amount);
-}
-
-inline const char* MemStream::advance_by(uint64_t amount) {
-  const char* retval = ptr_;
-
-  if (uint64_t(end_ - ptr_) >= amount) {
-    ptr_ += amount;
-    return retval;
-  }
-  return advance_by_slow(amount);
-}
-
-inline const char* MemStream::advance_by_slow(uint64_t amount) {
-  const char* retval = ptr_;
-  bool ok = realize_more(amount);
-
-  if (!ok) {
-    if (!permissive_advance_) {
-      panic("trying to realize with min_amount beyond end of data");
-    }
-    ptr_ = end_ + 1;
-    return retval;
-  }
-
-  ptr_ += amount;
-  return retval;
-}
-
-inline uint64_t MemStream::must_read_varint() {
-  if (!has_at_least_varint()) {
-    return read_varint_slow();
-  }
-  AltVarintCodec::DecodeResult<uint64_t> res = AltVarintCodec::decode_unsigned(ptr_);
-  advance_by(res.advance);
-  return res.value;
-}
-
-inline bool MemStream::try_read_varint(uint64_t* place) {
-  if (has_at_least_varint()) {
-    AltVarintCodec::DecodeResult<uint64_t> res = AltVarintCodec::decode_unsigned(ptr_);
-    advance_by(res.advance);
-    *place = res.value;
-    return true;
-  }
-
-  permissive_advance_ = true;
-  uint64_t result = read_varint_slow();
-  permissive_advance_ = false;
-
-  if (ptr_ > end_) {
-    ptr_ = end_;
-    return false;
-  }
-
-  *place = result;
-  return true;
-}
-
-uint64_t MemStream::read_varint_slow() {
-  realize_more(0);
-  if (has_at_least_varint()) {
-    return must_read_varint();
-  }
-  // auto page_end_gap = (~reinterpret_cast<uintptr_t>(ptr_) + 1) & 4095;
-  // if (page_end_gap <= AltVarintCodec::kMaxSize) {
-  //   return must_read_varint();
-  // }
-  char tmp[AltVarintCodec::kMaxSize];
-  memcpy(tmp, ptr_, end_ - ptr_);
-  AltVarintCodec::DecodeResult<uint64_t> res = AltVarintCodec::decode_unsigned(tmp);
-  advance_by(res.advance); // will abort if we've read past eof
-  return res.value;
-}
-
-static const int kUnrealizeStep = 128 << 20;
-
-void MemStream::unrealize_up_to(const char* ptr) {
-  assert(ptr >= realized_start_);
-  if (ptr - realized_start_ < kUnrealizeStep) {
-    return;
-  }
-
-  ptr -= reinterpret_cast<uintptr_t>(ptr) & 4096;
-  size_t got_amount = mapper_->Realize(ptr, end_ - ptr);
-  if (ptr + got_amount < end_) {
-    abort();
-  }
-  ptr = realized_start_;
-  end_ = realized_start_ + got_amount;
-}
-
-class ConstMapperHolder {
-public:
-  ConstMapperHolder(const char* begin, const char* end)
-    : const_mapper_(begin, end - begin) {
-  }
-  virtual ~ConstMapperHolder() {};
-protected:
-  ConstMapper const_mapper_;
-};
-
-class ConstMemStream : public ConstMapperHolder, public MemStream {
-public:
-  ConstMemStream(const char* begin, const char* end)
-    : ConstMapperHolder(begin, end), MemStream(&const_mapper_) {
-  }
-};
 
 struct OuterEvent {
   uint8_t type;
@@ -271,12 +104,12 @@ bool OuterEvStream::next(OuterEvent *ev) {
   if (!ok) {
     return false;
   }
-  unsigned evtype = MallocTraceEncoder::decode_type(first_word);
+  unsigned evtype = MallocTraceEncoder::DecodeType(first_word);
   ev->type = evtype;
 
   switch (evtype) {
     case MallocTraceEncoder::kEventDeath: {
-      MallocTraceEncoder::decode_death(ev, first_word, must_read_varint());
+      MallocTraceEncoder::DecodeDeath(ev, first_word, must_read_varint());
       break;
     }
     case MallocTraceEncoder::kEventBuf: {
@@ -292,7 +125,7 @@ bool OuterEvStream::next(OuterEvent *ev) {
       }
 
       BufEvent buf;
-      MallocTraceEncoder::decode_buffer(&buf, first_word, second_word, third_word);
+      MallocTraceEncoder::DecodeBuffer(&buf, first_word, second_word, third_word);
       ev->thread_id = buf.thread_id;
       ev->ts = buf.ts;
       ev->cpu = buf.cpu;
@@ -311,7 +144,30 @@ bool OuterEvStream::next(OuterEvent *ev) {
       if (!ok) {
         return false;
       }
-      MallocTraceEncoder::decode_sync_barrier(ev, first_word, second_word);
+      MallocTraceEncoder::DecodeSyncBarrier(ev, first_word, second_word);
+      break;
+    }
+    case MallocTraceEncoder::kEventMisc: {
+      uint64_t second_word;
+      uint64_t third_word;
+      ok = try_read_varint(&second_word);
+      if (!ok) {
+        return false;
+      }
+      ok = try_read_varint(&third_word);
+      if (!ok) {
+        return false;
+      }
+      BufEvent buf;
+      MallocTraceEncoder::DecodeMisc(&buf, first_word, second_word, third_word);
+      ev->thread_id = buf.thread_id;
+      ev->ts = buf.ts;
+      ev->cpu = buf.cpu;
+      ok = try_advance_by(buf.size, &ev->buf_start);
+      if (!ok) {
+        return false;
+      }
+      ev->buf_end = ev->buf_start + buf.size;
       break;
     }
   default:
@@ -335,35 +191,35 @@ public:
 
   template <typename T>
   void consume_malloc(T *m, uint64_t first_word) {
-    MallocTraceEncoder::decode_malloc(m, first_word, &prev_size, &malloc_tok_seq);
+    MallocTraceEncoder::DecodeMalloc(m, first_word, &prev_size, &malloc_tok_seq);
   }
 
   template <typename T>
   void consume_free(T *f, uint64_t first_word) {
-    MallocTraceEncoder::decode_free(f, first_word, &prev_token);
+    MallocTraceEncoder::DecodeFree(f, first_word, &prev_token);
   }
 
   template <typename T>
   void consume_free_sized(T *f, uint64_t first_word) {
-    MallocTraceEncoder::decode_free_sized(f, first_word, &prev_token);
+    MallocTraceEncoder::DecodeFreeSized(f, first_word, &prev_token);
   }
 
   template <typename T>
   void consume_realloc(T *r, uint64_t first_word, uint64_t second_word) {
-    MallocTraceEncoder::decode_realloc(r, first_word, second_word,
+    MallocTraceEncoder::DecodeRealloc(r, first_word, second_word,
                                        &prev_size, &prev_token, &malloc_tok_seq);
   }
 
   template <typename T>
   void consume_memalign(T *m, uint64_t first_word, uint64_t second_word) {
-    MallocTraceEncoder::decode_memalign(m, first_word, second_word,
+    MallocTraceEncoder::DecodeMemalign(m, first_word, second_word,
                                         &prev_size, &malloc_tok_seq);
   }
 
   template <typename T>
   void consume_tok(T *ev, uint64_t first_word,
                    uint64_t second_word) {
-    MallocTraceEncoder::decode_token(ev, first_word, second_word);
+    MallocTraceEncoder::DecodeToken(ev, first_word, second_word);
     last_cpu = ev->cpu;
     last_ts = ev->ts;
     malloc_tok_seq = ev->token_base;
@@ -384,6 +240,7 @@ struct InnerEvent {
     events::Free free;
     events::FreeSized free_sized;
     events::Realloc realloc;
+    events::Misc misc;
   };
 };
 
@@ -401,7 +258,7 @@ void dump_stats() {
   fprintf(stderr, "sized_frees_decoded = %zu\n", sized_frees_decoded);
   fprintf(stderr, "reallocs_decoded = %zu\n", reallocs_decoded);
   fprintf(stderr, "memaligns_decoded = %zu\n", memaligns_decoded);
-  fprintf(stderr, "toks_decoded = %zu\n", memaligns_decoded);
+  fprintf(stderr, "toks_decoded = %zu\n", toks_decoded);
 }
 
 
@@ -409,10 +266,16 @@ class FullThreadState : public ThreadState {
 public:
   FullThreadState(uint64_t thread_id) : ThreadState(thread_id) {}
 
+  // Note, bufs has both Buf events (chunks of thread's events) and
+  // thread's Misc events, in order. Which lets us emit misc events in
+  // order with thread's other events.
   OuterEvent active_buf;
   InnerEvent last_event;
   std::unique_ptr<MemStream> active_stream;
   std::deque<OuterEvent> bufs;
+  // Set when active_buf is Misc event, which wasn't yet emitted as
+  // last_event.
+  bool active_misc_pending{};
   bool dead{};
   bool signalled{};
   bool in_pending_frees{};
@@ -424,7 +287,7 @@ public:
     }
 
     uint64_t first_word = active_stream->must_read_varint();
-    unsigned evtype = MallocTraceEncoder::decode_type(first_word);
+    unsigned evtype = MallocTraceEncoder::DecodeType(first_word);
     last_event.type = evtype;
     switch (evtype) {
     case MallocTraceEncoder::kEventMalloc:
@@ -463,8 +326,32 @@ public:
     return true;
   }
 
+  // Makes front of bufs active.
+  void activate_front() {
+    assert(active_stream.get() == nullptr);
+    active_buf = bufs.front();
+    if (active_buf.type == MallocTraceEncoder::kEventMisc) {
+      // Misc event's payload isn't events, so its stream is empty.
+      active_misc_pending = true;
+      active_stream.reset(new ConstMemStream(active_buf.buf_end, active_buf.buf_end));
+    } else {
+      active_stream.reset(new ConstMemStream(active_buf.buf_start, active_buf.buf_end));
+    }
+  }
+
   bool update_last_event() {
-    while (!update_last_event_inner()) {
+    for (;;) {
+      if (active_misc_pending) {
+        active_misc_pending = false;
+        memset(&last_event, 0, sizeof(last_event));
+        last_event.type = MallocTraceEncoder::kEventMisc;
+        last_event.misc.start = active_buf.buf_start;
+        last_event.misc.end = active_buf.buf_end;
+        return true;
+      }
+      if (update_last_event_inner()) {
+        return true;
+      }
       update_with_buf(&active_buf);
 
       bufs.pop_front();
@@ -472,10 +359,8 @@ public:
       if (bufs.empty()) {
         return false;
       }
-      active_buf = bufs.front();
-      active_stream.reset(new ConstMemStream(active_buf.buf_start, active_buf.buf_end));
+      activate_front();
     }
-    return true;
   }
 };
 
@@ -538,7 +423,6 @@ struct SerializeState {
     }
     heap.push(it->second);
     it->second->in_pending_frees = false;
-    // printf("\nwoke up thread %d via tok %d\n", (int)(it->second->thread_id),(int)tok);
     pending_frees.erase(it);
   }
 
@@ -590,7 +474,11 @@ void SerializeMallocEvents(Mapper* mapper, EventsReceiver* receiver) {
         break;
       }
       switch (ev.type) {
-      case MallocTraceEncoder::kEventBuf: {
+      case MallocTraceEncoder::kEventBuf:
+      case MallocTraceEncoder::kEventMisc: {
+        // Note, misc events are queued with thread's chunks of events,
+        // so that they're emitted in order with thread's other events
+        // (tracer flushes thread's pending events before misc event).
         FullThreadState *thread = state.find_thread(ev.thread_id, true);
         assert(!thread->dead);
         bool was_empty = false;
@@ -599,9 +487,7 @@ void SerializeMallocEvents(Mapper* mapper, EventsReceiver* receiver) {
         }
         thread->bufs.push_back(ev);
         if (was_empty) {
-          thread->active_buf = ev;
-          assert(thread->active_stream.get() == nullptr);
-          thread->active_stream.reset(new ConstMemStream(ev.buf_start, ev.buf_end));
+          thread->activate_front();
 
           bool ok = thread->update_last_event();
           if (ok) {
@@ -628,7 +514,6 @@ void SerializeMallocEvents(Mapper* mapper, EventsReceiver* receiver) {
       const char* prev_ptr = last_barriers[last_barriers_index];
       s.unrealize_up_to(prev_ptr);
       last_barriers[last_barriers_index] = s.get_ptr();
-      // printf("\nBarrier at %p\n", s.get_ptr());
     }
 
     while (!heap.empty()) {
@@ -642,6 +527,11 @@ void SerializeMallocEvents(Mapper* mapper, EventsReceiver* receiver) {
       uint64_t wait_tok;
       InnerEvent *ev = &thread->last_event;
       switch (ev->type) {
+      case MallocTraceEncoder::kEventMisc:
+        state.maybe_switch_thread(receiver, thread);
+        receiver->Misc(ev->misc.start, ev->misc.end - ev->misc.start);
+        processed = true;
+        break;
       case MallocTraceEncoder::kEventMalloc:
         new_tok = ev->malloc.token;
         state.maybe_switch_thread(receiver, thread);
@@ -705,7 +595,6 @@ void SerializeMallocEvents(Mapper* mapper, EventsReceiver* receiver) {
         heap.pop();
         thread->in_pending_frees = true;
         assert(state.pending_frees.count(wait_tok) == 0);
-        // printf("\nthread: %d goes to sleep for tok %d\n", (int)thread->thread_id, (int)wait_tok);
         state.pending_frees.insert({wait_tok, thread});
       }
 
@@ -724,7 +613,9 @@ void SerializeMallocEvents(Mapper* mapper, EventsReceiver* receiver) {
     std::vector<FullThreadState*> next_to_die;
     for (auto thread : state.to_die) {
       assert(thread->dead);
-      assert(thread->bufs.empty());
+      // Note, dead thread may still be waiting on pending free (with
+      // some of its events still in bufs). So we only assert empty
+      // bufs after the in_pending_frees check below.
       if (thread->in_pending_frees) {
         assert(!thread->signalled);
         next_to_die.push_back(thread);

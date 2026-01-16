@@ -1,0 +1,19 @@
+# events_tally
+mallocs = 49493
+frees = 51104
+sized_frees = 0
+reallocs = 60
+memaligns = 1619
+misc = 1
+left allocated = 8
+# postprocess
+left allocated: 8
+mallocs_decoded = 49493
+frees_decoded = 51104
+sized_frees_decoded = 0
+reallocs_decoded = 60
+memaligns_decoded = 1619
+toks_decoded = 214
+# replay
+allocated still: 0
+in use still: 0 bytes

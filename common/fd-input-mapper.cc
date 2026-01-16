@@ -1,5 +1,5 @@
 // -*- Mode: C++; c-basic-offset: 2; indent-tabs-mode: nil -*-
-#include "fd-input-mapper.h"
+#include "common/fd-input-mapper.h"
 
 #include <fcntl.h>
 #include <unistd.h>

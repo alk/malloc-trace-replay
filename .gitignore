@@ -1,8 +1,9 @@
 *.a
+*.class
+*.dirstamp
 *.gcda
 *.o
 .deps
-/ChangeLog
 /GPATH
 /GRTAGS
 /GSYMS
@@ -31,3 +32,6 @@ depcomp
 install-sh
 missing
 stamp-h1
+/test-suite.log
+/tests/*.log
+/tests/*.trs

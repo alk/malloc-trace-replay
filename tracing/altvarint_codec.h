@@ -1,5 +1,5 @@
 // -*- Mode: C++; c-basic-offset: 2; indent-tabs-mode: nil -*-
-// Copyright (c) 2016, gperftools Contributors
+// Copyright (c) 2026, gperftools Contributors
 // All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
@@ -28,19 +28,14 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#ifndef TCMALLOC_ALTVARINT_CODEC_H_
-#define TCMALLOC_ALTVARINT_CODEC_H_
+#ifndef TCMALLOC_TRACING_ALTVARINT_CODEC_H_
+#define TCMALLOC_TRACING_ALTVARINT_CODEC_H_
 #include "config.h"
 
 #include <stdint.h>
 #include <string.h>
 
-// #include "base/basictypes.h"
-
-#define CACHELINE_ALIGNED
-#define ATTRIBUTE_ALWAYS_INLINE
-#define PREDICT_FALSE(a) __builtin_expect((a), 0)
-#define PREDICT_TRUE __builtin_expect((a), 1)
+#include "base/basictypes.h"
 
 namespace tcmalloc {
 
@@ -73,7 +68,7 @@ namespace tcmalloc {
 class AltVarintCodec {
  public:
   // 9 bytes is what largest ints get encoded into.
-  static const int kMaxSize = 9;
+  static constexpr int kMaxSize = 9;
 
   // DecodeResult is just a pair of values returned from decode_XXX
   // functions.
@@ -82,7 +77,7 @@ class AltVarintCodec {
     uint64_t advance;
     T value;
 
-    static DecodeResult make(uint64_t advance, const T &value) {
+    static DecodeResult Make(uint64_t advance, const T& value) {
       DecodeResult rv;
       rv.advance = advance;
       rv.value = value;
@@ -90,11 +85,11 @@ class AltVarintCodec {
     }
   };
 
-  static inline char *encode_unsigned(char *place, uint64_t val);
-  static inline char *encode_signed(char *place, int64_t val);
+  static char* EncodeUnsigned(char* place, uint64_t val);
+  static char* EncodeSigned(char* place, int64_t val);
 
-  static inline DecodeResult<uint64_t> decode_unsigned(const char *place);
-  static inline DecodeResult<int64_t> decode_signed(const char *place);
+  static DecodeResult<uint64_t> DecodeUnsigned(const char* place);
+  static DecodeResult<int64_t> DecodeSigned(const char* place);
 
   // zigzag is used to transform signed value into unsigned. unzigzag
   // is reverse transform. Values closer to 0 get mapped to small
@@ -102,23 +97,21 @@ class AltVarintCodec {
   // values which has same binary representation as huge unsigned
   // integers. See
   // https://developers.google.com/protocol-buffers/docs/encoding#signed-integers
-  static uint64_t zigzag(int64_t val) {
+  static uint64_t Zigzag(int64_t val) {
     val = (val << 1) ^ (val >> 63);
     return static_cast<uint64_t>(val);
   }
 
-  static int64_t unzigzag(uint64_t val) {
+  static int64_t Unzigzag(uint64_t val) {
     uint64_t sign = val & 1;
     return (val >> 1) ^ (0 - sign);
   }
 };
 
-inline char *AltVarintCodec::encode_signed(char *place, int64_t val) {
-  return encode_unsigned(place, zigzag(val));
-}
+inline char* AltVarintCodec::EncodeSigned(char* place, int64_t val) { return EncodeUnsigned(place, Zigzag(val)); }
 
-inline ATTRIBUTE_ALWAYS_INLINE
-char *AltVarintCodec::encode_unsigned(char *place, uint64_t val) {
+ALWAYS_INLINE
+char* AltVarintCodec::EncodeUnsigned(char* place, uint64_t val) {
   if (PREDICT_FALSE((val >> 56) != 0)) {
     uint8_t high = val >> 56;
     val = (val << 8);
@@ -130,16 +123,9 @@ char *AltVarintCodec::encode_unsigned(char *place, uint64_t val) {
   val = (val << 1) | 1;
 
   // note, this is +1 due to shift above
-  static uint8_t encode_bits[64] CACHELINE_ALIGNED = {
-    0, 0, 0, 0, 0, 0, 0, 0,
-    1, 1, 1, 1, 1, 1, 1, 2,
-    2, 2, 2, 2, 2, 2, 3, 3,
-    3, 3, 3, 3, 3, 4, 4, 4,
-    4, 4, 4, 4, 5, 5, 5, 5,
-    5, 5, 5, 6, 6, 6, 6, 6,
-    6, 6, 7, 7, 7, 7, 7, 7,
-    7, 8, 8, 8, 8, 8, 8, 8
-  };
+  static uint8_t encode_bits[64] CACHELINE_ALIGNED = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2,
+                                                      3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 6,
+                                                      6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8};
 
 #if !defined(__x86_64__)
   unsigned bit = (63 - __builtin_clzll(val));
@@ -151,30 +137,27 @@ char *AltVarintCodec::encode_unsigned(char *place, uint64_t val) {
   // help a lot. Might be that "famous" false dependency thingy for
   // BSR.
   uint64_t bits;
-  __asm__ (
-    "xorl %%ecx, %%ecx\n\t"
-    "bsrq %0, %%rcx\n\t"
-    "movzbl (%3, %%rcx), %%ecx\n\t"
-    "shlq %%cl, %0"
-    : "=&r" (val),
-      "=&c" (bits)
-    : "0" (val), "r" (&encode_bits));
+  __asm__(
+      "xorl %%ecx, %%ecx\n\t"
+      "bsrq %0, %%rcx\n\t"
+      "movzbl (%3, %%rcx), %%ecx\n\t"
+      "shlq %%cl, %0"
+      : "=&r"(val), "=&c"(bits)
+      : "0"(val), "r"(&encode_bits));
 #endif
 
   memcpy(place, &val, sizeof(val));
   return place + bits + 1;
 }
 
-inline AltVarintCodec::DecodeResult<int64_t> AltVarintCodec::decode_signed(
-    const char *place) {
-  DecodeResult<uint64_t> t = decode_unsigned(place);
+inline AltVarintCodec::DecodeResult<int64_t> AltVarintCodec::DecodeSigned(const char* place) {
+  DecodeResult<uint64_t> t = DecodeUnsigned(place);
   int64_t val = static_cast<int64_t>(t.value >> 1);
   val ^= -static_cast<int64_t>(t.value & 1);
-  return DecodeResult<int64_t>::make(t.advance, val);
+  return DecodeResult<int64_t>::Make(t.advance, val);
 }
 
-inline AltVarintCodec::DecodeResult<uint64_t> AltVarintCodec::decode_unsigned(
-    const char *place) {
+inline AltVarintCodec::DecodeResult<uint64_t> AltVarintCodec::DecodeUnsigned(const char* place) {
   uint64_t val;
   memcpy(&val, place, 8);
 
@@ -182,7 +165,7 @@ inline AltVarintCodec::DecodeResult<uint64_t> AltVarintCodec::decode_unsigned(
   // when no leading bit is encoded.
   if (PREDICT_FALSE(!(val & 0xff))) {
     memcpy(&val, place + 1, 8);
-    return DecodeResult<uint64_t>::make(9, val);
+    return DecodeResult<uint64_t>::Make(9, val);
   }
 
   // At this point we know there is at least 1 bit set among lowest 8
@@ -192,23 +175,26 @@ inline AltVarintCodec::DecodeResult<uint64_t> AltVarintCodec::decode_unsigned(
   unsigned p = __builtin_ffsll(val);
 #else
   unsigned p;
-  __asm__ ("xorl %0, %0; bsfl %1, %0" : "=&r"(p) : "r"((uint32_t)val));
+  __asm__("xorl %0, %0; bsfl %1, %0" : "=&r"(p) : "r"((uint32_t)val));
 #endif
 
   p += 1;
   val >>= p;
 
-  static uint64_t decode_masks[9] = {
-    0, // due to p += 1 index 0 is unused and bogus
-    0x0000007FLLU, 0x00003FFFLLU,
-    0x001FFFFFLLU, 0x0FFFFFFFLLU,
-    0x7FFFFFFFFLLU, 0x3FFFFFFFFFFLLU,
-    0x1FFFFFFFFFFFFLLU, 0xFFFFFFFFFFFFFFFFLLU};
+  static uint64_t decode_masks[9] = {0,  // due to p += 1 index 0 is unused and bogus
+                                     0x0000007FLLU,
+                                     0x00003FFFLLU,
+                                     0x001FFFFFLLU,
+                                     0x0FFFFFFFLLU,
+                                     0x7FFFFFFFFLLU,
+                                     0x3FFFFFFFFFFLLU,
+                                     0x1FFFFFFFFFFFFLLU,
+                                     0xFFFFFFFFFFFFFFFFLLU};
 
   uint64_t mask = decode_masks[p];
-  return DecodeResult<uint64_t>::make(p, val & mask);
+  return DecodeResult<uint64_t>::Make(p, val & mask);
 }
 
-} // namespace tcmalloc
+}  // namespace tcmalloc
 
-#endif  // TCMALLOC_ALTVARINT_CODEC_H_
+#endif  // TCMALLOC_TRACING_ALTVARINT_CODEC_H_

@@ -229,10 +229,19 @@ class EventsStream
     when 047 # SyncBarrier
       ts, cpu = *read_ts_and_cpu()
       return Events::SyncBarrier.new(ts, cpu)
+    when 057 # Misc
+      _ = read_ts_and_cpu()
+      buf_size = read_varint()
+      return @io.read(buf_size)
     else
       raise "bad code: #{first}"
     end
   end
+end
+
+begin
+  magic = STDIN.read(4).unpack("V").first
+  raise magic.inspect unless magic == 0x6CBD63E4
 end
 
 if LOG_VARINT

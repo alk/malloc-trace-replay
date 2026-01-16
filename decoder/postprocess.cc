@@ -23,9 +23,9 @@
 
 #include <boost/intrusive/unordered_set.hpp>
 
-#include "events-serializer.h"
-#include "id_tree.h"
-#include "instruction.h"
+#include "decoder/events-serializer.h"
+#include "decoder/id_tree.h"
+#include "common/instruction.h"
 
 static void pabort(const char *t) {
   perror(t);
@@ -221,6 +221,11 @@ public:
   void FreeSized(uint64_t tok) override;
   void Barrier() override;
   bool HasAllocated(uint64_t tok) override;
+
+  void Misc(const char* start, size_t size) override {
+    // Note, stderr, since stdout can be our output.
+    fprintf(stderr, "Got misc: %.*s\n", (int)size, start);
+  }
 
   void DumpAllDeallocations() {
     int count = 0;
