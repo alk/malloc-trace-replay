@@ -60,6 +60,9 @@ public:
   std::bitset<kMaxCpus> seen_cpus;
   bool cpu_too_high{};
 
+  uint64_t min_ts{UINT64_MAX};
+  uint64_t max_ts{0};
+
   void note_cpu(uint64_t cpu) {
     if (cpu >= kMaxCpus) {
       cpu_too_high = true;
@@ -159,6 +162,8 @@ bool EvCounter::process_one() {
     BufEvent buf;
     MallocTraceEncoder::DecodeBuffer(&buf, first_word, second_word, third_word);
     note_cpu(buf.cpu);
+    if (buf.ts < min_ts) min_ts = buf.ts;
+    if (buf.ts > max_ts) max_ts = buf.ts;
   }
 
   if (evtype == MallocTraceEncoder::kEventMisc) {
@@ -193,6 +198,11 @@ int main(int argc, char **argv) {
   printf("misc = %zu\n", counter.misc);
   printf("distinct cpus = %zu%s\n", counter.seen_cpus.count(),
          counter.cpu_too_high ? " (+ some cpu ids >= 512: too high)" : "");
+
+  if (counter.min_ts <= counter.max_ts) {
+    // Timestamps are in nanoseconds.
+    printf("duration = %.9f seconds\n", (counter.max_ts - counter.min_ts) * 1e-9);
+  }
 
   // Note, realloc frees one allocation and makes another.
   printf("left allocated = %zu\n", counter.mallocs + counter.memaligns - counter.frees - counter.sized_frees);
