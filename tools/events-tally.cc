@@ -12,6 +12,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 
+#include <bitset>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -54,6 +55,18 @@ public:
   size_t barriers{};
 
   const char* last_buf;
+
+  static constexpr uint64_t kMaxCpus = 512;
+  std::bitset<kMaxCpus> seen_cpus;
+  bool cpu_too_high{};
+
+  void note_cpu(uint64_t cpu) {
+    if (cpu >= kMaxCpus) {
+      cpu_too_high = true;
+    } else {
+      seen_cpus.set(cpu);
+    }
+  }
 
   void check_magic();
   bool process_one();
@@ -142,6 +155,12 @@ bool EvCounter::process_one() {
     }
   }
 
+  if (evtype == MallocTraceEncoder::kEventBuf) {
+    BufEvent buf;
+    MallocTraceEncoder::DecodeBuffer(&buf, first_word, second_word, third_word);
+    note_cpu(buf.cpu);
+  }
+
   if (evtype == MallocTraceEncoder::kEventMisc) {
     // Skip misc event's payload.
     BufEvent buf;
@@ -172,6 +191,8 @@ int main(int argc, char **argv) {
   printf("reallocs = %zu\n", counter.reallocs);
   printf("memaligns = %zu\n", counter.memaligns);
   printf("misc = %zu\n", counter.misc);
+  printf("distinct cpus = %zu%s\n", counter.seen_cpus.count(),
+         counter.cpu_too_high ? " (+ some cpu ids >= 512: too high)" : "");
 
   // Note, realloc frees one allocation and makes another.
   printf("left allocated = %zu\n", counter.mallocs + counter.memaligns - counter.frees - counter.sized_frees);
