@@ -1,6 +1,6 @@
 #!/bin/sh
-# Runs events_tally, postprocess (plain, and sampled + limited) and
-# replay on the golden trace
+# Runs events_tally, postprocess (plain, and with sampling, skipping
+# and limits) and replay on the golden trace
 # (tests/golden/trace.bin, produced by real tracer, see
 # tests/golden/regenerate.sh) and compares resulting stats with
 # tests/golden/expected.txt.
@@ -30,6 +30,9 @@ trap 'rm -rf "$tmp"' EXIT
 "$bindir/postprocess" --sample=0.25 --sample-seed=1 --max-events=60000 \
   "$golden/trace.bin" "$tmp/sampled.bin" >/dev/null 2>"$tmp/postprocess-sampled.txt"
 "$bindir/replay" --touch=none "$tmp/sampled.bin" </dev/null >"$tmp/replay-sampled.txt" 2>&1
+"$bindir/postprocess" --sample-bytes=16384 --sample-seed=2 --skip-time=0.003 --max-time=0.001 \
+  "$golden/trace.bin" "$tmp/window.bin" >/dev/null 2>"$tmp/postprocess-window.txt"
+"$bindir/replay" --touch=none "$tmp/window.bin" </dev/null >"$tmp/replay-window.txt" 2>&1
 
 {
   echo "# events_tally"
@@ -42,6 +45,10 @@ trap 'rm -rf "$tmp"' EXIT
   grep -E '^stopped early|^sampled allocations|^(mallocs|frees|reallocs|memaligns) = |^left allocated:' "$tmp/postprocess-sampled.txt"
   echo "# replay sampled"
   grep -E '^allocated still|^in use still' "$tmp/replay-sampled.txt" | sed 's/ (max.*//'
+  echo "# postprocess --sample-bytes=16384 --sample-seed=2 --skip-time=0.003 --max-time=0.001"
+  grep -E '^skipped|^stopped early|^sampled allocation|^(mallocs|frees|reallocs|memaligns) = |^left allocated:' "$tmp/postprocess-window.txt"
+  echo "# replay window"
+  grep -E '^allocated still|^in use still' "$tmp/replay-window.txt" | sed 's/ (max.*//'
 } >"$tmp/stats.txt"
 
 if [ "$1" = "--print-stats" ]; then

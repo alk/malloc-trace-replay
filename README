@@ -73,18 +73,31 @@ It prints some stats to stderr.
 Postprocess can also produce smaller instruction streams (see
 ./postprocess --help):
 
-* --max-events=N stops after first N malloc events (mallocs,
-  memaligns, reallocs and frees) of the raw trace.
+* --skip-events=N or --skip-time=SECONDS drops allocations made in the
+  first N malloc events (or SECONDS of trace time) of the raw trace,
+  together with their reallocs and frees. Note, objects live at the
+  end of skipped part are thus missing from the output (postprocess
+  prints how many and how large).
 
-* --max-time=SECONDS stops at given trace time (relative to the first
-  timestamp in the trace).
+* --max-events=N stops after N malloc events (mallocs, memaligns,
+  reallocs and frees) after the skipped part.
+
+* --max-time=SECONDS stops after given trace time after the skipped
+  part.
 
 * --sample=FRACTION keeps only given fraction of allocations (by
-  count, not bytes). Allocation is kept if hash of its token (seeded
-  by --sample-seed=N) falls into given fraction of hash space. Realloc
-  inherits decision of the allocation being realloc-ed, so realloc
-  chains are either kept or dropped whole.
+  count). Allocation is kept if hash of its token (seeded by
+  --sample-seed=N) falls into given fraction of hash space.
 
+* --sample-bytes=PERIOD samples by bytes instead, the same way
+  tcmalloc's heap sampling does: allocation of size S is kept with
+  probability 1-exp(-S/PERIOD). I.e. large allocations are (almost)
+  always kept, and small ones rarely. Note, replay doesn't reweight
+  samples, so the replayed size distribution is skewed towards large
+  sizes.
+
+Reallocs inherit sampling (and skipping) decision of the allocation
+being realloc-ed, so realloc chains are either kept or dropped whole.
 In all cases, objects which are still live at the end are freed at the
 end of the instructions stream.
 

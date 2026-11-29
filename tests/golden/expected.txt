@@ -28,3 +28,16 @@ left allocated: 4068
 # replay sampled
 allocated still: 0
 in use still: 0 bytes
+# postprocess --sample-bytes=16384 --sample-seed=2 --skip-time=0.003 --max-time=0.001
+skipped 17288 events (0.003033 secs of trace time); live at the end of skipped part (not in output): 5386 objects, 66399728 bytes
+stopped early due to --max-time (after 28428 events, at 0.001006 secs of trace time)
+sampled allocations = 1622 of 17769 (0.091283); skipped events = 26189
+sampled allocation bytes = 192065848 of 202810832 (0.947020)
+mallocs = 1573
+frees = 617
+reallocs = 0
+memaligns = 49
+left allocated: 1005
+# replay window
+allocated still: 0
+in use still: 0 bytes
