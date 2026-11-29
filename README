@@ -98,8 +98,10 @@ Postprocess can also produce smaller instruction streams (see
 
 Reallocs inherit sampling (and skipping) decision of the allocation
 being realloc-ed, so realloc chains are either kept or dropped whole.
-In all cases, objects which are still live at the end are freed at the
-end of the instructions stream.
+By default, objects which are still live at the end of the trace (or
+when limit is hit) stay allocated at the end of replay, so replay's
+final heap stats reflect the end of the trace. With --free-at-end,
+postprocess frees them at the end of the instructions stream.
 
 trace_stats program gives a quick overall assessment of the workload
 in postprocessed trace (read from given file or stdin): counts and

@@ -28,7 +28,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # Sampled and limited postprocess. Sampling is deterministic given
 # seed, so exact stats are stable.
-"$bindir/postprocess" --sample=0.25 --sample-seed=1 --max-events=60000 \
+"$bindir/postprocess" --sample=0.25 --sample-seed=1 --max-events=60000 --free-at-end \
   "$golden/trace.bin" "$tmp/sampled.bin" >/dev/null 2>"$tmp/postprocess-sampled.txt"
 "$bindir/replay" --touch=none "$tmp/sampled.bin" </dev/null >"$tmp/replay-sampled.txt" 2>&1
 "$bindir/postprocess" --sample-bytes=16384 --sample-seed=2 --skip-time=0.003 --max-time=0.001 \
@@ -44,7 +44,7 @@ trap 'rm -rf "$tmp"' EXIT
   grep -E '^allocated still|^in use still' "$tmp/replay.txt" | sed 's/ (max.*//'
   echo "# trace_stats"
   grep -E '^ +malloc |^threads:|^allocations:|^peak live:|^live at end:|^cross-thread|^reallocs:|percentiles' "$tmp/trace-stats.txt"
-  echo "# postprocess --sample=0.25 --sample-seed=1 --max-events=60000"
+  echo "# postprocess --sample=0.25 --sample-seed=1 --max-events=60000 --free-at-end"
   grep -E '^stopped early|^sampled allocations|^(mallocs|frees|reallocs|memaligns) = |^left allocated:' "$tmp/postprocess-sampled.txt"
   echo "# replay sampled"
   grep -E '^allocated still|^in use still' "$tmp/replay-sampled.txt" | sed 's/ (max.*//'

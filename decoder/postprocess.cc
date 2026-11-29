@@ -233,6 +233,9 @@ struct Options {
   uint64_t sample_threshold{};
   double sample_bytes_period{};
   uint64_t sample_seed{};
+
+  // Emit frees of all objects still live at the end.
+  bool free_at_end{};
 };
 
 static constexpr double kTwoTo64 = 18446744073709551616.0;
@@ -694,13 +697,14 @@ static void usage(const char* argv0) {
           "                         probability 1-exp(-S/PERIOD) (like\n"
           "                         tcmalloc's heap sampling)\n"
           "  --sample-seed=N        seed for sampling hash (default 0)\n"
+          "  --free-at-end          free all objects still live at the end\n"
+          "                         (or when limit is hit) at the end of\n"
+          "                         instructions stream\n"
           "  -h, --help             show this help\n"
           "\n"
           "Times are in seconds (fractions are ok) relative to the first\n"
           "timestamp of the trace. Reallocs inherit sampling (and skipping)\n"
-          "decision of the original allocation. Objects still live at the\n"
-          "end (or when limit is hit) are freed at the end of instructions\n"
-          "stream.\n",
+          "decision of the original allocation.\n",
           argv0);
 }
 
@@ -750,8 +754,9 @@ static uint64_t parse_seconds(const char* opt, const char* arg) {
 static std::pair<const char*, const char*> parse_args(int argc, char** argv,
                                                       Options* opts) {
   enum { kOptMaxEvents = 256, kOptMaxTime, kOptSample, kOptSampleSeed,
-         kOptSampleBytes, kOptSkipEvents, kOptSkipTime };
+         kOptSampleBytes, kOptSkipEvents, kOptSkipTime, kOptFreeAtEnd };
   static const struct option long_options[] = {
+    {"free-at-end", no_argument, nullptr, kOptFreeAtEnd},
     {"skip-events", required_argument, nullptr, kOptSkipEvents},
     {"skip-time", required_argument, nullptr, kOptSkipTime},
     {"sample-bytes", required_argument, nullptr, kOptSampleBytes},
@@ -818,6 +823,9 @@ static std::pair<const char*, const char*> parse_args(int argc, char** argv,
     }
     case kOptSampleSeed:
       opts->sample_seed = parse_u64("sample-seed", optarg);
+      break;
+    case kOptFreeAtEnd:
+      opts->free_at_end = true;
       break;
     case 'h':
       usage(argv[0]);
@@ -919,7 +927,11 @@ int main(int argc, char **argv) {
 
   fprintf(stderr, "left allocated = %zu\n", counter.mallocs - counter.frees - counter.sized_frees + counter.memaligns);
 
-  receiver.DumpAllDeallocations();
+  if (opts.free_at_end) {
+    receiver.DumpAllDeallocations();
+  } else {
+    fprintf(stderr, "\nnot freeing objects still live at the end (see --free-at-end)\n");
+  }
 
   fprintf(stderr, "total instructions dumped: %llu\n", (unsigned long long)counter.total_instructions_);
 }

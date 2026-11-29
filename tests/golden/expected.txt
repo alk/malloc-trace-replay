@@ -15,10 +15,10 @@ reallocs_decoded = 60
 memaligns_decoded = 1619
 toks_decoded = 214
 # replay
-allocated still: 0
-in use still: 0 bytes
+allocated still: 8
+in use still: 75728 bytes
 # trace_stats
-  malloc 49493, memalign 1619, realloc 60, free 51104, free at end 8
+  malloc 49493, memalign 1619, realloc 60, free 51104, free at end 0
 threads: 165 seen, max 6 live at once; cpus: 9
 allocations: 51172, 589M bytes (avg 12069.4 bytes)
 peak live: 20.3k objects, 249M bytes (at 0.005213 s)
@@ -31,7 +31,7 @@ reallocs: grow 22, shrink 21, same size 17
   percentiles by bytes: p50~8K p90~28K p99~32K p99.9~32K
   percentiles by count:   p50~1.05ms p90~2.1ms p99~2.1ms p99.9~3.15ms max=5.74ms
   percentiles by bytes: p50~1.31ms p90~2.1ms p99~2.1ms p99.9~2.62ms
-# postprocess --sample=0.25 --sample-seed=1 --max-events=60000
+# postprocess --sample=0.25 --sample-seed=1 --max-events=60000 --free-at-end
 stopped early due to --max-events (after 60000 events, at 0.004434 secs of trace time)
 sampled allocations = 9535 of 38210 (0.249542); skipped events = 44982
 mallocs = 9259
@@ -53,5 +53,5 @@ reallocs = 0
 memaligns = 49
 left allocated: 1005
 # replay window
-allocated still: 0
-in use still: 0 bytes
+allocated still: 1005
+in use still: 134552648 bytes

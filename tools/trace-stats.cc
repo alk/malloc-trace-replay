@@ -309,7 +309,7 @@ private:
 
   FreeStats frees_;
   // Plain FREE instructions are what postprocess emits at the end of
-  // trace for objects which are still live. So we accumulate runs of
+  // trace for objects which are still live (with --free-at-end). So we accumulate runs of
   // them here, and merge into frees_ only if some other malloc
   // instruction follows. What remains at the end is objects live at
   // the end of trace.
