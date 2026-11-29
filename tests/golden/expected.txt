@@ -17,3 +17,14 @@ toks_decoded = 214
 # replay
 allocated still: 0
 in use still: 0 bytes
+# postprocess --sample=0.25 --sample-seed=1 --max-events=60000
+stopped early due to --max-events (after 60000 events, at 0.004434 secs of trace time)
+sampled allocations = 9535 of 38210 (0.249542); skipped events = 44982
+mallocs = 9259
+frees = 5467
+reallocs = 16
+memaligns = 276
+left allocated: 4068
+# replay sampled
+allocated still: 0
+in use still: 0 bytes

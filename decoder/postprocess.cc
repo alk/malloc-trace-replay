@@ -10,11 +10,15 @@
 #include <stdio.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <getopt.h>
+#include <errno.h>
+#include <math.h>
 
 #include <deque>
 #include <functional>
 #include <memory>
 #include <queue>
+#include <unordered_set>
 #include <vector>
 #include <time.h>
 #include <utility>
@@ -78,6 +82,12 @@ public:
   }
   bool HasAllocated(uint64_t tok) override {
     return target_->HasAllocated(tok);
+  }
+  void Misc(const char* start, size_t size) override {
+    target_->Misc(start, size);
+  }
+  bool ShouldStop() override {
+    return target_->ShouldStop();
   }
 
 private:
@@ -203,11 +213,36 @@ uint64_t nanos() {
   return (tv.tv_usec + uint64_t{1000000} * tv.tv_sec) * uint64_t{1000};
 }
 
+struct Options {
+  // 0 means no limit.
+  uint64_t max_events{};
+  // Limit on trace time (relative to the first timestamp), in
+  // nanoseconds. 0 means no limit.
+  uint64_t max_time_nanos{};
+  // Allocations are sampled by hashing their tokens. Allocation is
+  // kept if its fingerprint is below sample_threshold.
+  bool sample_all{true};
+  uint64_t sample_threshold{};
+  uint64_t sample_seed{};
+};
+
+// splitmix64's finalizer. Good enough mixing for sequential tokens.
+static uint64_t mix64(uint64_t x) {
+  x ^= x >> 30;
+  x *= UINT64_C(0xbf58476d1ce4e5b9);
+  x ^= x >> 27;
+  x *= UINT64_C(0x94d049bb133111eb);
+  x ^= x >> 31;
+  return x;
+}
+
 class SimpleReceiver : public EventsReceiver {
 public:
-  SimpleReceiver(FILE *out) : out_(out) {}
+  SimpleReceiver(FILE *out, const Options& opts)
+    : out_(out), opts_(opts),
+      seed_mix_(mix64(opts.sample_seed + UINT64_C(0x9e3779b97f4a7c15))) {}
   ~SimpleReceiver() noexcept override {
-    fprintf(stderr, "left allocated: %zu\n", allocated_.Size());
+    fprintf(stderr, "left allocated: %zu\n", allocated_.Size() - unsampled_live_);
   }
 
   void KillCurrentThread() override;
@@ -221,6 +256,7 @@ public:
   void FreeSized(uint64_t tok) override;
   void Barrier() override;
   bool HasAllocated(uint64_t tok) override;
+  bool ShouldStop() override { return stopped_; }
 
   void Misc(const char* start, size_t size) override {
     // Note, stderr, since stdout can be our output.
@@ -230,6 +266,9 @@ public:
   void DumpAllDeallocations() {
     int count = 0;
     allocated_.EachElement([this, &count] (AllocatedMap::Element* el) {
+        if (el->reg == kUnsampledReg) {
+          return;
+        }
         Instruction f(Instruction::Type::FREE);
         f.reg = el->reg;
         dump(f);
@@ -238,10 +277,37 @@ public:
     fprintf(stderr, "\n\nFreed %d remaining map elements\n", count);
   }
 
+  // Marks unsampled allocations in allocated_ (they're still tracked
+  // since serializer needs HasAllocated for ordering frees).
+  static constexpr uint64_t kUnsampledReg = ~uint64_t{0};
+  static constexpr uint64_t kInvalidThreadID = ~uint64_t{0};
+
 private:
   FILE* out_;
+  const Options opts_;
+  const uint64_t seed_mix_;
   IdTree ids_space_;
   AllocatedMap allocated_;
+  size_t unsampled_live_{};
+
+  // Thread switches and timestamps are emitted lazily, just before
+  // the next actual malloc instruction. So that unsampled events
+  // don't produce runs of useless switches.
+  uint64_t cur_thread_{kInvalidThreadID};
+  uint64_t cur_ts_{};
+  uint64_t cur_cpu_{};
+  uint64_t out_thread_{kInvalidThreadID};
+  uint64_t out_ts_{};
+  uint64_t out_cpu_{};
+  // Threads which were switched to in the output (and not yet
+  // killed). Kill of a thread which never made it into output is
+  // skipped.
+  std::unordered_set<uint64_t> out_threads_;
+
+  bool have_first_ts_{};
+  uint64_t first_ts_{};
+  bool stopped_{};
+  const char* stop_reason_{};
 
   uint64_t start_nanos_{nanos()};
   uint64_t printed_instructions_{};
@@ -256,8 +322,58 @@ public:
   uint64_t last_ts{};
   uint64_t last_cpu{};
 
+  // Input malloc events (malloc, memalign, realloc, frees) seen,
+  // sampled or not.
+  uint64_t events_seen{};
+  uint64_t allocations_seen{};
+  uint64_t allocations_sampled{};
+  uint64_t unsampled_events{};
+
   uint64_t total_instructions_{};
+
+  bool stopped() const { return stopped_; }
+  const char* stop_reason() const { return stop_reason_; }
+  uint64_t trace_time_nanos() const { return last_ts - first_ts_; }
+
 private:
+  bool IsSampled(uint64_t tok) const {
+    return opts_.sample_all || mix64(tok ^ seed_mix_) < opts_.sample_threshold;
+  }
+
+  // Called at the start of every malloc event. Returns false if the
+  // event should be ignored because we hit one of the limits.
+  bool Admit() {
+    if (stopped_) {
+      return false;
+    }
+    events_seen++;
+    if (events_seen == opts_.max_events) {
+      // This event is still processed, but then we stop.
+      stopped_ = true;
+      stop_reason_ = "--max-events";
+    }
+    return true;
+  }
+
+  // Emits pending thread switch and timestamp, then instruction.
+  void emit(const Instruction& i) {
+    if (cur_thread_ != out_thread_) {
+      Instruction s(Instruction::Type::SWITCH_THREAD);
+      s.switch_thread.thread_id = cur_thread_;
+      dump(s);
+      out_thread_ = cur_thread_;
+      out_threads_.insert(cur_thread_);
+    }
+    if (cur_ts_ != out_ts_ || cur_cpu_ != out_cpu_) {
+      Instruction t(Instruction::Type::SET_TS_CPU);
+      t.ts_cpu.ts = cur_ts_;
+      t.ts_cpu.cpu = cur_cpu_;
+      dump(t);
+      out_ts_ = cur_ts_;
+      out_cpu_ = cur_cpu_;
+    }
+    dump(i);
+  }
 
   void dump(const Instruction& i) {
     fwrite_unlocked(&i, 1, sizeof(i), out_);
@@ -278,37 +394,85 @@ private:
 };
 
 void SimpleReceiver::KillCurrentThread() {
+  if (stopped_) {
+    return;
+  }
+  if (out_threads_.erase(cur_thread_) == 0) {
+    // Thread never made it into output.
+    return;
+  }
+  if (cur_thread_ != out_thread_) {
+    Instruction s(Instruction::Type::SWITCH_THREAD);
+    s.switch_thread.thread_id = cur_thread_;
+    dump(s);
+  }
   Instruction i(Instruction::Type::KILL_THREAD);
   dump(i);
+  out_thread_ = kInvalidThreadID;
 }
 
 void SimpleReceiver::SwitchThread(uint64_t thread_id) {
-  Instruction s(Instruction::Type::SWITCH_THREAD);
-  s.switch_thread.thread_id = thread_id;
-  dump(s);
+  cur_thread_ = thread_id;
 }
 
 void SimpleReceiver::SetTS(uint64_t ts, uint64_t cpu) {
-  Instruction t(Instruction::Type::SET_TS_CPU);
-  t.ts_cpu.ts = ts;
-  t.ts_cpu.cpu = cpu;
-  dump(t);
+  if (stopped_) {
+    return;
+  }
+  if (!have_first_ts_) {
+    have_first_ts_ = true;
+    first_ts_ = ts;
+  }
+  if (opts_.max_time_nanos && ts > first_ts_
+      && ts - first_ts_ > opts_.max_time_nanos) {
+    stopped_ = true;
+    stop_reason_ = "--max-time";
+    // So that we report time at which we stopped.
+    last_ts = ts;
+    return;
+  }
+  cur_ts_ = ts;
+  cur_cpu_ = cpu;
   last_ts = ts;
   last_cpu = cpu;
 }
 
 void SimpleReceiver::Malloc(uint64_t tok, uint64_t size) {
+  if (!Admit()) {
+    return;
+  }
+  allocations_seen++;
+  if (!IsSampled(tok)) {
+    allocated_.Insert(tok, kUnsampledReg, size);
+    unsampled_live_++;
+    unsampled_events++;
+    return;
+  }
+  allocations_sampled++;
+
   auto reg = ids_space_.allocate_id();
   allocated_.Insert(tok, reg, size);
 
   Instruction m(Instruction::Type::MALLOC);
   m.reg = reg;
   m.malloc.size = size;
-  dump(m);
+  emit(m);
   mallocs++;
 }
 
 void SimpleReceiver::Memalign(uint64_t tok, uint64_t size, uint64_t align) {
+  if (!Admit()) {
+    return;
+  }
+  allocations_seen++;
+  if (!IsSampled(tok)) {
+    allocated_.Insert(tok, kUnsampledReg, size);
+    unsampled_live_++;
+    unsampled_events++;
+    return;
+  }
+  allocations_sampled++;
+
   auto reg = ids_space_.allocate_id();
   allocated_.Insert(tok, reg, size);
 
@@ -316,16 +480,28 @@ void SimpleReceiver::Memalign(uint64_t tok, uint64_t size, uint64_t align) {
   m.reg = reg;
   m.malloc.size = size;
   m.malloc.align = align;
-  dump(m);
+  emit(m);
   memaligns++;
 }
 
 void SimpleReceiver::Realloc(uint64_t old_tok,
                              uint64_t new_tok, uint64_t new_size) {
+  if (!Admit()) {
+    return;
+  }
   auto* e = allocated_.Lookup(old_tok);
-  auto new_reg = ids_space_.allocate_id();
   auto old_reg = e->reg;
   allocated_.Erase(e);
+
+  // Note, realloc-ed chunk inherits sampling decision of the original
+  // allocation. So chains of reallocs are either fully in or out.
+  if (old_reg == kUnsampledReg) {
+    allocated_.Insert(new_tok, kUnsampledReg, new_size);
+    unsampled_events++;
+    return;
+  }
+
+  auto new_reg = ids_space_.allocate_id();
   allocated_.Insert(new_tok, new_reg, new_size);
   ids_space_.free_id(old_reg);
 
@@ -333,35 +509,51 @@ void SimpleReceiver::Realloc(uint64_t old_tok,
   r.reg = old_reg;
   r.realloc.new_reg = new_reg;
   r.realloc.new_size = new_size;
-  dump(r);
+  emit(r);
   reallocs++;
 }
 
 void SimpleReceiver::Free(uint64_t tok) {
+  if (!Admit()) {
+    return;
+  }
   auto* e = allocated_.Lookup(tok);
   auto old_reg = e->reg;
   auto size = e->size;
   allocated_.Erase(e);
+  if (old_reg == kUnsampledReg) {
+    unsampled_live_--;
+    unsampled_events++;
+    return;
+  }
   ids_space_.free_id(old_reg);
 
   Instruction f(Instruction::Type::FREE_SIZED);
   f.reg = old_reg;
   f.malloc.size = size;
-  dump(f);
+  emit(f);
   frees++;
 }
 
 void SimpleReceiver::FreeSized(uint64_t tok) {
+  if (!Admit()) {
+    return;
+  }
   auto* e = allocated_.Lookup(tok);
   auto old_reg = e->reg;
   auto size = e->size;
   allocated_.Erase(e);
+  if (old_reg == kUnsampledReg) {
+    unsampled_live_--;
+    unsampled_events++;
+    return;
+  }
   ids_space_.free_id(old_reg);
 
   Instruction f(Instruction::Type::FREE_SIZED);
   f.reg = old_reg;
   f.malloc.size = size;
-  dump(f);
+  emit(f);
   sized_frees++;
 }
 
@@ -401,19 +593,132 @@ ConstMapper mmap_mapper(int fd) {
   return ConstMapper(mmap_area, st.st_size);
 }
 
-int main(int argc, char **argv) {
-  int fd = 0;
-  if (argc < 3) {
-    fprintf(stderr, "need 2 args\n");
-    return 0;
+static void usage(const char* argv0) {
+  fprintf(stderr,
+          "Usage: %s [options] RAW-TRACE INSTRUCTIONS-OUTPUT\n"
+          "\n"
+          "Postprocesses raw (uncompressed) malloc trace into instructions\n"
+          "for replay. Either file can be a pipe (e.g. /dev/stdin and\n"
+          "/dev/stdout).\n"
+          "\n"
+          "Options:\n"
+          "  --max-events=N      stop after first N malloc events (mallocs,\n"
+          "                      memaligns, reallocs and frees, counted\n"
+          "                      before sampling)\n"
+          "  --max-time=SECONDS  stop at given trace time (relative to the\n"
+          "                      first timestamp); fractions are ok\n"
+          "  --sample=FRACTION   keep only given fraction (0..1] of\n"
+          "                      allocations, chosen by hashing their tokens;\n"
+          "                      reallocs inherit original's decision\n"
+          "  --sample-seed=N     seed for sampling hash (default 0)\n"
+          "  -h, --help          show this help\n"
+          "\n"
+          "Objects still live at the end (or when limit is hit) are freed\n"
+          "at the end of instructions stream.\n",
+          argv0);
+}
+
+static uint64_t parse_u64(const char* opt, const char* arg) {
+  char* end;
+  errno = 0;
+  unsigned long long v = strtoull(arg, &end, 0);
+  if (errno != 0 || end == arg || *end != '\0' || arg[0] == '-') {
+    fprintf(stderr, "bad --%s value: %s\n", opt, arg);
+    exit(1);
+  }
+  return v;
+}
+
+static double parse_double(const char* opt, const char* arg) {
+  char* end;
+  errno = 0;
+  double v = strtod(arg, &end);
+  if (errno != 0 || end == arg || *end != '\0' || !isfinite(v)) {
+    fprintf(stderr, "bad --%s value: %s\n", opt, arg);
+    exit(1);
+  }
+  return v;
+}
+
+// Returns input and output file names.
+static std::pair<const char*, const char*> parse_args(int argc, char** argv,
+                                                      Options* opts) {
+  enum { kOptMaxEvents = 256, kOptMaxTime, kOptSample, kOptSampleSeed };
+  static const struct option long_options[] = {
+    {"max-events", required_argument, nullptr, kOptMaxEvents},
+    {"max-time", required_argument, nullptr, kOptMaxTime},
+    {"sample", required_argument, nullptr, kOptSample},
+    {"sample-seed", required_argument, nullptr, kOptSampleSeed},
+    {"help", no_argument, nullptr, 'h'},
+    {nullptr, 0, nullptr, 0},
+  };
+
+  int opt;
+  while ((opt = getopt_long(argc, argv, "h", long_options, nullptr)) != -1) {
+    switch (opt) {
+    case kOptMaxEvents:
+      opts->max_events = parse_u64("max-events", optarg);
+      if (opts->max_events == 0) {
+        fprintf(stderr, "--max-events must be positive\n");
+        exit(1);
+      }
+      break;
+    case kOptMaxTime: {
+      double secs = parse_double("max-time", optarg);
+      if (!(secs > 0) || secs * 1E9 >= 18446744073709551616.0) {
+        fprintf(stderr, "--max-time must be positive (and sane)\n");
+        exit(1);
+      }
+      opts->max_time_nanos = static_cast<uint64_t>(secs * 1E9);
+      if (opts->max_time_nanos == 0) {
+        opts->max_time_nanos = 1;
+      }
+      break;
+    }
+    case kOptSample: {
+      double f = parse_double("sample", optarg);
+      if (!(f > 0 && f <= 1)) {
+        fprintf(stderr, "--sample must be in (0, 1]\n");
+        exit(1);
+      }
+      double t = ldexp(f, 64);
+      if (t >= 18446744073709551616.0) {
+        opts->sample_all = true;
+      } else {
+        opts->sample_all = false;
+        opts->sample_threshold = static_cast<uint64_t>(t);
+      }
+      break;
+    }
+    case kOptSampleSeed:
+      opts->sample_seed = parse_u64("sample-seed", optarg);
+      break;
+    case 'h':
+      usage(argv[0]);
+      exit(0);
+    default:
+      usage(argv[0]);
+      exit(1);
+    }
   }
 
-  fd = open(argv[1], O_RDONLY);
+  if (argc - optind != 2) {
+    usage(argv[0]);
+    exit(1);
+  }
+  return {argv[optind], argv[optind + 1]};
+}
+
+int main(int argc, char **argv) {
+  Options opts;
+  auto [input_name, output_name] = parse_args(argc, argv, &opts);
+
+  int fd = open(input_name, O_RDONLY);
   if (fd < 0) {
     pabort("open");
   }
 
-  int fd2 = open(argv[2], O_WRONLY|O_CREAT|O_TRUNC, 0666);
+  int fd2 = open(output_name, O_WRONLY|O_CREAT|O_TRUNC, 0666);
   if (fd2 < 0) {
     pabort("open");
   }
@@ -437,7 +742,7 @@ int main(int argc, char **argv) {
 
   FILE* output = fdopen(fd2, "w");
   setvbuf(output, nullptr, _IOFBF, 256 << 10);
-  SimpleReceiver receiver(output);
+  SimpleReceiver receiver(output, opts);
   // PrintReceiver printer(&receiver);
 
   // ConstMapper m{mmap_mapper(fd)};
@@ -446,6 +751,21 @@ int main(int argc, char **argv) {
   SerializeMallocEvents(&m, &receiver);
 
   auto& counter = receiver;
+
+  if (counter.stopped()) {
+    fprintf(stderr, "\nstopped early due to %s (after %llu events, at %f secs of trace time)\n",
+            counter.stop_reason(),
+            (unsigned long long)counter.events_seen,
+            counter.trace_time_nanos() * 1E-9);
+  }
+  if (!opts.sample_all) {
+    fprintf(stderr, "sampled allocations = %llu of %llu (%f); skipped events = %llu\n",
+            (unsigned long long)counter.allocations_sampled,
+            (unsigned long long)counter.allocations_seen,
+            counter.allocations_seen
+            ? (double)counter.allocations_sampled / counter.allocations_seen : 0.0,
+            (unsigned long long)counter.unsampled_events);
+  }
 
   fprintf(stderr, "mallocs = %zu\n", counter.mallocs);
   fprintf(stderr, "frees = %zu\n", counter.frees);

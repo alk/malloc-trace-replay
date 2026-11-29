@@ -68,7 +68,27 @@ file, either of which can be pipe:
 
 $ lz4 -dc raw-trace.lz4 | ./postprocess /dev/stdin /dev/stdout | ./scripts/bump-pipes.rb lz4 >processed-trace.lz4
 
-It prints some stats to stderr. events_tally program prints some
+It prints some stats to stderr.
+
+Postprocess can also produce smaller instruction streams (see
+./postprocess --help):
+
+* --max-events=N stops after first N malloc events (mallocs,
+  memaligns, reallocs and frees) of the raw trace.
+
+* --max-time=SECONDS stops at given trace time (relative to the first
+  timestamp in the trace).
+
+* --sample=FRACTION keeps only given fraction of allocations (by
+  count, not bytes). Allocation is kept if hash of its token (seeded
+  by --sample-seed=N) falls into given fraction of hash space. Realloc
+  inherits decision of the allocation being realloc-ed, so realloc
+  chains are either kept or dropped whole.
+
+In all cases, objects which are still live at the end are freed at the
+end of the instructions stream.
+
+events_tally program prints some
 stats about raw trace too (it reads raw trace from stdin):
 
 $ lz4 -dc raw-trace.lz4 | ./events_tally

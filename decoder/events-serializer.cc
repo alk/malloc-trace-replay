@@ -604,6 +604,10 @@ void SerializeMallocEvents(Mapper* mapper, EventsReceiver* receiver) {
       if (new_tok != kEmptyTok) {
         state.add_allocated(new_tok);
       }
+
+      if (processed && receiver->ShouldStop()) {
+        return;
+      }
     }
 
     if (!state.pending_frees.empty()) {

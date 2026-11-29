@@ -23,6 +23,9 @@ public:
   virtual void Barrier() = 0;
   virtual bool HasAllocated(uint64_t tok) = 0;
   virtual void Misc(const char* start, size_t size) = 0;
+  // Checked after every processed event. Returning true makes
+  // SerializeMallocEvents return early (e.g. when some limit is hit).
+  virtual bool ShouldStop() { return false; }
 };
 
 void SerializeMallocEvents(Mapper* mapper, EventsReceiver* receiver);
