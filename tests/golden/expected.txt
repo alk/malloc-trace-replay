@@ -17,6 +17,20 @@ toks_decoded = 214
 # replay
 allocated still: 0
 in use still: 0 bytes
+# trace_stats
+  malloc 49493, memalign 1619, realloc 60, free 51104, free at end 8
+threads: 165 seen, max 6 live at once; cpus: 9
+allocations: 51172, 589M bytes (avg 12069.4 bytes)
+peak live: 20.3k objects, 249M bytes (at 0.005213 s)
+live at end: 8 objects, 73.9K bytes
+cross-thread frees: 32334 of 51164 (63.20%)
+reallocs: grow 22, shrink 21, same size 17
+  percentiles by count:   p50~256 p90~2K p99~56K p99.9~1.8M max=2.0M
+  percentiles by bytes: p50~1.2M p90~1.8M p99~1.8M p99.9~1.8M
+  percentiles by count:   p50~8K p90~28K p99~32K p99.9~32K max=50.0K
+  percentiles by bytes: p50~8K p90~28K p99~32K p99.9~32K
+  percentiles by count:   p50~1.05ms p90~2.1ms p99~2.1ms p99.9~3.15ms max=5.74ms
+  percentiles by bytes: p50~1.31ms p90~2.1ms p99~2.1ms p99.9~2.62ms
 # postprocess --sample=0.25 --sample-seed=1 --max-events=60000
 stopped early due to --max-events (after 60000 events, at 0.004434 secs of trace time)
 sampled allocations = 9535 of 38210 (0.249542); skipped events = 44982

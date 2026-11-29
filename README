@@ -101,6 +101,14 @@ being realloc-ed, so realloc chains are either kept or dropped whole.
 In all cases, objects which are still live at the end are freed at the
 end of the instructions stream.
 
+trace_stats program gives a quick overall assessment of the workload
+in postprocessed trace (read from given file or stdin): counts and
+rates, threads and cross-thread frees, distributions of request sizes
+and of object lifetimes (both in time and in number of allocations
+made meanwhile), most frequent sizes and live heap over time:
+
+$ lz4 -dc processed-trace.lz4 | ./trace_stats
+
 events_tally program prints some
 stats about raw trace too (it reads raw trace from stdin):
 

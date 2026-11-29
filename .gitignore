@@ -18,6 +18,7 @@
 /events_tally
 /postprocess
 /replay
+/trace_stats
 /test-driver
 Makefile
 Makefile.in

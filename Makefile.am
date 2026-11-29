@@ -31,6 +31,10 @@ events_tally_SOURCES = tools/events-tally.cc \
 	common/fd-input-mapper.h common/fd-input-mapper.cc \
 	common/mem-stream.h common/mem-stream.cc
 
+noinst_PROGRAMS += trace_stats
+
+trace_stats_SOURCES = tools/trace-stats.cc common/instruction.h
+
 # Note, we list whole directories, so that adding or removing files
 # there doesn't need updating this.
 EXTRA_DIST = scripts experimental tests
